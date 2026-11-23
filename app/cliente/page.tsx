@@ -3,7 +3,7 @@
 import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { createClient } from "@supabase/supabase-js";
-import { Clock, Ticket, Trash2, ShoppingCart, LogOut, CheckCircle2, AlertTriangle } from "lucide-react";
+import { Clock, Ticket, Trash2, LogOut, AlertTriangle } from "lucide-react";
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!;
 const supabaseKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
@@ -24,12 +24,12 @@ export default function ClientePage() {
   const router = useRouter();
   const [cupones, setCupones] = useState<Cupon[]>([]);
   const [cargando, setCargando] = useState(true);
-  const [simulacionExitosa, setSimulacionExitosa] = useState("");
   const [mensajeAdvertencia, setMensajeAdvertencia] = useState(""); // Nuevo estado para advertencias
+  const [correoCliente, setCorreoCliente] = useState(""); // Estado para guardar el correo donde llegará el cupón
 
   // 1. LEER CUPONES Y SU PROMOCIÓN ASOCIADA (JOIN)
-  const cargarCupones = async () => {
-    setCargando(true);
+  const cargarCupones = async (silencioso = false) => {
+    if (!silencioso) setCargando(true);
     const { data, error } = await supabase
       .from("cupon")
       .select("id, codigo, fecha_emision, promocion(nombre, tipo, valor)")
@@ -39,21 +39,39 @@ export default function ClientePage() {
       // @ts-ignore - Evitar alertas de tipado estricto por el Join de Supabase
       setCupones(data);
     }
-    setCargando(false);
+    if (!silencioso) setCargando(false);
   };
 
   useEffect(() => {
     cargarCupones();
+
+    // BLOQUE NUEVO: Escucha cambios en tiempo real en la tabla "cupon" (Supabase Realtime)
+    // Si el cajero cobra y elimina un cupón desde otra pantalla, esta lista se actualiza sola
+    const canalCupones = supabase
+      .channel("cambios-cupones-cliente")
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "cupon" },
+        () => {
+          cargarCupones(true); // Recarga en segundo plano sin mostrar el texto de "Cargando..."
+        }
+      )
+      .subscribe();
+
+    // Limpiamos el canal cuando el usuario cierra o cambia de pantalla
+    return () => {
+      supabase.removeChannel(canalCupones);
+    };
   }, []);
 
   // 2. CREAR CUPÓN (Validando el panel del administrador)
   const generarCuponRetraso = async () => {
     setMensajeAdvertencia(""); // Limpiar advertencias previas
 
-    // Buscar si hay al menos una promoción activa
+    // Buscar si hay al menos una promoción activa (traemos también nombre, tipo y valor para el correo)
     const { data: promoActiva, error: promoError } = await supabase
       .from("promocion")
-      .select("id")
+      .select("id, nombre, tipo, valor")
       .eq("activa", true)
       .limit(1)
       .single();
@@ -74,21 +92,33 @@ export default function ClientePage() {
       }
     ]);
 
-    if (!error) cargarCupones();
+    if (!error) {
+      // BLOQUE NUEVO: Envío automático del cupón y su QR por correo usando nuestra API de Resend
+      if (correoCliente.trim() !== "") {
+        const textoDescuento =
+          promoActiva.tipo === "porcentaje"
+            ? `${promoActiva.valor}% de descuento`
+            : `$${promoActiva.valor} MXN de descuento`;
+
+        await fetch("/api/enviar-cupon", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            correo: correoCliente.trim(),
+            codigo: codigoUnico,
+            nombrePromo: promoActiva.nombre || "Compensación por Retraso",
+            descuento: textoDescuento,
+          }),
+        });
+      }
+
+      cargarCupones(true);
+    }
   };
 
   const eliminarCupon = async (id: string) => {
     const { error } = await supabase.from("cupon").delete().eq("id", id);
-    if (!error) cargarCupones();
-  };
-
-  const usarEnLinea = async (id: string) => {
-    const { error } = await supabase.from("cupon").delete().eq("id", id);
-    if (!error) {
-      setSimulacionExitosa("¡Simulación exitosa! Se aplicó el descuento a tu carrito en línea.");
-      cargarCupones();
-      setTimeout(() => setSimulacionExitosa(""), 4000);
-    }
+    if (!error) cargarCupones(true);
   };
 
   return (
@@ -117,6 +147,20 @@ export default function ClientePage() {
             <p className="text-sm text-stone-500 mb-6">
               Presiona aquí para simular que un repartidor tardó más de 15 minutos.
             </p>
+
+            {/* BLOQUE NUEVO: Campo para escribir el correo al que se enviará el cupón */}
+            <div className="w-full mb-4 text-left">
+              <label className="block text-xs font-semibold text-stone-600 mb-1">
+                Correo para recibir el cupón (opcional)
+              </label>
+              <input
+                type="email"
+                value={correoCliente}
+                onChange={(e) => setCorreoCliente(e.target.value)}
+                placeholder="tu_correo@gmail.com"
+                className="w-full border border-stone-300 rounded-xl px-3 py-2 text-sm text-stone-900 focus:ring-2 focus:ring-blue-500 outline-none"
+              />
+            </div>
             
             {mensajeAdvertencia && (
               <div className="mb-4 bg-amber-50 text-amber-800 p-3 rounded-lg flex items-start gap-2 text-left text-sm border border-amber-200">
@@ -143,13 +187,6 @@ export default function ClientePage() {
             </div>
 
             <div className="p-6 space-y-4">
-              {simulacionExitosa && (
-                <div className="bg-emerald-50 text-emerald-700 p-4 rounded-xl flex items-center gap-3 border border-emerald-100 mb-4 animate-in fade-in">
-                  <CheckCircle2 className="h-5 w-5" />
-                  <span className="font-medium text-sm">{simulacionExitosa}</span>
-                </div>
-              )}
-
               {cargando ? (
                 <p className="text-center text-stone-400 animate-pulse py-10">Cargando cupones desde la nube...</p>
               ) : cupones.length === 0 ? (
@@ -172,17 +209,23 @@ export default function ClientePage() {
                             ? `${cupon.promocion?.valor}%` 
                             : `$${cupon.promocion?.valor} MXN`}
                         </strong>{" "}
-                        de descuento.
+                        de descuento. Muestra este QR en caja.
                       </p>
                       <div className="mt-3 inline-block bg-white border-2 border-dashed border-emerald-300 px-4 py-2 rounded-lg font-mono text-lg font-bold text-emerald-800 tracking-widest">
                         {cupon.codigo}
                       </div>
                     </div>
 
+                    {/* BLOQUE NUEVO: Imagen del código QR generada con QuickChart para escanear en caja */}
+                    <div className="flex justify-center shrink-0">
+                      <img
+                        src={`https://quickchart.io/qr?text=${encodeURIComponent(cupon.codigo)}&size=110`}
+                        alt={`QR del cupón ${cupon.codigo}`}
+                        className="rounded-lg border border-emerald-200 bg-white p-1 shadow-sm"
+                      />
+                    </div>
+
                     <div className="flex flex-col gap-2 shrink-0">
-                      <button onClick={() => usarEnLinea(cupon.id)} className="flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold px-4 py-2.5 rounded-lg transition">
-                        <ShoppingCart className="h-4 w-4" /> Usar en línea
-                      </button>
                       <button onClick={() => eliminarCupon(cupon.id)} className="flex items-center justify-center gap-2 text-rose-600 bg-rose-50 hover:bg-rose-100 text-sm font-semibold px-4 py-2.5 rounded-lg transition">
                         <Trash2 className="h-4 w-4" /> Eliminar
                       </button>

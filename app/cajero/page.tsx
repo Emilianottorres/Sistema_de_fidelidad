@@ -1,9 +1,10 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { createClient } from "@supabase/supabase-js";
-import { ShoppingBag, LogOut, TicketPercent, CheckCircle2, XCircle, Trash2 } from "lucide-react";
+import { Html5Qrcode } from "html5-qrcode";
+import { ShoppingBag, LogOut, TicketPercent, CheckCircle2, XCircle, Trash2, QrCode, CameraOff } from "lucide-react";
 
 // Inicializamos Supabase
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!;
@@ -27,8 +28,12 @@ export default function CajeroPage() {
   // Estados del cupón
   const [codigoInput, setCodigoInput] = useState("");
   const [descuentoAplicado, setDescuentoAplicado] = useState<any>(null);
+  const [cuponIdUsado, setCuponIdUsado] = useState<string | null>(null); // Guarda el ID del cupón para borrarlo al cobrar
   const [mensajeCupon, setMensajeCupon] = useState({ texto: "", tipo: "" });
   const [cargandoCupon, setCargandoCupon] = useState(false);
+
+  // BLOQUE NUEVO: Estado para abrir o cerrar la cámara del escáner QR
+  const [escaneando, setEscaneando] = useState(false);
 
   // Lógica del carrito
   const agregarAlCarrito = (producto: any) => {
@@ -44,6 +49,7 @@ export default function CajeroPage() {
   const limpiarCarrito = () => {
     setCarrito([]);
     setDescuentoAplicado(null);
+    setCuponIdUsado(null);
     setCodigoInput("");
     setMensajeCupon({ texto: "", tipo: "" });
   };
@@ -63,31 +69,101 @@ export default function CajeroPage() {
   // Evitar que el total sea negativo si el cupón de monto fijo es mayor al subtotal
   const total = Math.max(0, subtotal - montoDescuento);
 
-  // Validación del cupón en Supabase
-  const aplicarCupon = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!codigoInput.trim()) return;
-    
+  // Validación del cupón en Supabase (soporta tanto códigos QR de la tabla cupon como nombres de promocion)
+  const validarCodigo = async (codigoAValidar: string) => {
+    const texto = codigoAValidar.trim();
+    if (!texto) return;
+
     setCargandoCupon(true);
     setMensajeCupon({ texto: "", tipo: "" });
 
-    // Para esta demostración, buscaremos una promoción activa cuyo nombre coincida
-    // con lo que escriba el cajero. (En un caso real, buscarías en la tabla cupon).
+    // 1. Primero buscamos si es un código único en la tabla "cupon" (ej. RETRASO-A7X9)
+    const { data: cuponData } = await supabase
+      .from("cupon")
+      .select("id, codigo, promocion(nombre, tipo, valor, activa)")
+      .ilike("codigo", texto)
+      .single();
+
+    if (cuponData && cuponData.promocion) {
+      // Extraemos el objeto de promoción de forma segura para evitar errores de TypeScript
+      const promo: any = Array.isArray(cuponData.promocion)
+        ? cuponData.promocion[0]
+        : cuponData.promocion;
+
+      if (promo) {
+        setDescuentoAplicado(promo);
+        setCuponIdUsado(cuponData.id);
+        setMensajeCupon({ texto: `¡Cupón ${cuponData.codigo} aplicado con éxito!`, tipo: "exito" });
+        setCargandoCupon(false);
+        return;
+      }
+    }
+
+    // 2. Si no está en "cupon", buscamos una promoción activa cuyo nombre coincida
     const { data, error } = await supabase
       .from("promocion")
       .select("*")
       .eq("activa", true)
-      .ilike("nombre", codigoInput.trim())
+      .ilike("nombre", texto)
       .single();
 
     if (error || !data) {
       setMensajeCupon({ texto: "Cupón no válido, inactivo o expirado.", tipo: "error" });
       setDescuentoAplicado(null);
+      setCuponIdUsado(null);
     } else {
       setDescuentoAplicado(data);
+      setCuponIdUsado(null);
       setMensajeCupon({ texto: "¡Promoción aplicada con éxito!", tipo: "exito" });
     }
     setCargandoCupon(false);
+  };
+
+  const aplicarCupon = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await validarCodigo(codigoInput);
+  };
+
+  // BLOQUE NUEVO: Control directo de la cámara con Html5Qrcode (sin publicidad ni enlaces externos)
+  useEffect(() => {
+    if (!escaneando) return;
+
+    const html5QrCode = new Html5Qrcode("lector-qr");
+
+    html5QrCode
+      .start(
+        { facingMode: "environment" },
+        { fps: 10, qrbox: { width: 200, height: 200 } },
+        (textoEscaneado) => {
+          // Al detectar el QR, detenemos la cámara y validamos el código automáticamente
+          html5QrCode.stop().then(() => html5QrCode.clear()).catch(() => {});
+          setEscaneando(false);
+          setCodigoInput(textoEscaneado);
+          validarCodigo(textoEscaneado);
+        },
+        () => {
+          // Ignoramos frames sin QR mientras enfoca
+        }
+      )
+      .catch(() => {
+        setMensajeCupon({ texto: "No se pudo acceder a la cámara. Revisa los permisos del navegador.", tipo: "error" });
+        setEscaneando(false);
+      });
+
+    return () => {
+      if (html5QrCode.isScanning) {
+        html5QrCode.stop().then(() => html5QrCode.clear()).catch(() => {});
+      }
+    };
+  }, [escaneando]);
+
+  // BLOQUE NUEVO: Cobrar la orden y eliminar el cupón de la BD si se usó uno único
+  const cobrarOrden = async () => {
+    if (cuponIdUsado) {
+      await supabase.from("cupon").delete().eq("id", cuponIdUsado);
+    }
+    alert(`¡Orden cobrada con éxito por $${total.toFixed(2)} MXN!`);
+    limpiarCarrito();
   };
 
   return (
@@ -164,7 +240,34 @@ export default function CajeroPage() {
             
             {/* Formulario del módulo de promociones */}
             <form onSubmit={aplicarCupon} className="space-y-2">
-              <label className="text-xs font-semibold uppercase text-stone-500 tracking-wider">Código de Promoción</label>
+              <div className="flex justify-between items-center">
+                <label className="text-xs font-semibold uppercase text-stone-500 tracking-wider">Código de Promoción</label>
+                {/* BLOQUE NUEVO: Botón compacto para activar el escáner QR */}
+                <button
+                  type="button"
+                  disabled={carrito.length === 0}
+                  onClick={() => setEscaneando(!escaneando)}
+                  className="inline-flex items-center gap-1 text-xs font-semibold text-fuchsia-700 hover:text-fuchsia-900 disabled:opacity-40 disabled:cursor-not-allowed"
+                >
+                  {escaneando ? (
+                    <>
+                      <CameraOff className="h-3.5 w-3.5" /> Cerrar cámara
+                    </>
+                  ) : (
+                    <>
+                      <QrCode className="h-3.5 w-3.5" /> Escanear QR
+                    </>
+                  )}
+                </button>
+              </div>
+
+              {/* BLOQUE NUEVO: Contenedor de la cámara cuando el escáner está activo */}
+              {escaneando && (
+                <div className="overflow-hidden rounded-lg border border-stone-300 bg-black">
+                  <div id="lector-qr" className="w-full" />
+                </div>
+              )}
+
               <div className="flex gap-2">
                 <div className="relative flex-1">
                   <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
@@ -175,7 +278,7 @@ export default function CajeroPage() {
                     value={codigoInput}
                     onChange={(e) => setCodigoInput(e.target.value)}
                     disabled={carrito.length === 0}
-                    placeholder="Ej. Descuento de Bienvenida"
+                    placeholder="Ej. RETRASO-A7X9"
                     className="w-full pl-9 pr-3 py-2 border border-stone-300 rounded-lg text-sm focus:ring-2 focus:ring-fuchsia-500 outline-none disabled:bg-stone-100 disabled:cursor-not-allowed text-stone-900"
                   />
                 </div>
@@ -220,6 +323,7 @@ export default function CajeroPage() {
             </div>
 
             <button 
+              onClick={cobrarOrden}
               disabled={carrito.length === 0}
               className="w-full mt-4 bg-emerald-500 hover:bg-emerald-600 text-white font-bold py-3 rounded-xl transition shadow-sm active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed disabled:active:scale-100"
             >
