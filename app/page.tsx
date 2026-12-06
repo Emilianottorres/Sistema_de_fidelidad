@@ -38,10 +38,13 @@ export default function LoginPage() {
 
     // Redirección basada en el rol del usuario
     if (data.rol === "admin") {
+      localStorage.setItem("usuario_sesion", JSON.stringify({ email: data.correo, rol: data.rol }));
       router.push("/admin");
     } else if (data.rol === "cajero") {
+      localStorage.setItem("usuario_sesion", JSON.stringify({ email: data.correo, rol: data.rol }));
       router.push("/cajero");
     } else if (data.rol === "cliente") {
+      localStorage.setItem("usuario_sesion", JSON.stringify({ email: data.correo, rol: data.rol }));
       router.push("/cliente");
     }
   };

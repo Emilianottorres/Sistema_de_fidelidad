@@ -4,7 +4,7 @@ import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { createClient } from "@supabase/supabase-js";
 import { Html5Qrcode } from "html5-qrcode";
-import { ShoppingBag, LogOut, TicketPercent, CheckCircle2, XCircle, Trash2, QrCode, CameraOff } from "lucide-react";
+import { ShoppingBag, LogOut, TicketPercent, CheckCircle2, XCircle, Trash2, QrCode, CameraOff, Award, TrendingUp, User, Gift } from "lucide-react";
 
 // Inicializamos Supabase
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!;
@@ -21,19 +21,77 @@ const MENU_MOCK = [
 
 type ItemCarrito = { id: number; nombre: string; precio: number; cantidad: number };
 
+type EstadoFidelidad = {
+  puntos: number;
+  cupon: { codigo: string; tipo: string; valor: number } | null;
+};
+
 export default function CajeroPage() {
   const router = useRouter();
   const [carrito, setCarrito] = useState<ItemCarrito[]>([]);
-  
+  const [clienteId, setClienteId] = useState<string>(""); // ID del cliente para fidelidad
+
   // Estados del cupón
   const [codigoInput, setCodigoInput] = useState("");
   const [descuentoAplicado, setDescuentoAplicado] = useState<any>(null);
   const [cuponIdUsado, setCuponIdUsado] = useState<string | null>(null); // Guarda el ID del cupón para borrarlo al cobrar
   const [mensajeCupon, setMensajeCupon] = useState({ texto: "", tipo: "" });
   const [cargandoCupon, setCargandoCupon] = useState(false);
+  const [estadoFidelidad, setEstadoFidelidad] = useState<EstadoFidelidad>({ puntos: 0, cupon: null });
 
   // BLOQUE NUEVO: Estado para abrir o cerrar la cámara del escáner QR
   const [escaneando, setEscaneando] = useState(false);
+
+  // Cargar estado de fidelidad del cliente
+  const cargarFidelidad = async (id: string) => {
+    if (!id) return;
+    const { data, error } = await supabase
+      .from("puntos_fidelidad")
+      .select("puntos")
+      .eq("cliente_id", id)
+      .single();
+
+    if (!error && data) {
+      setEstadoFidelidad({ puntos: data.puntos || 0, cupon: null });
+    }
+  };
+
+  // Registrar puntos de fidelidad al cobrar
+  const registrarFidelidad = async (monto: number) => {
+    if (!clienteId || monto <= 0) return;
+
+    try {
+      const response = await fetch("/api/fidelidad", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          cliente_id: clienteId,
+          monto: monto,
+          concepto: "Compra en punto de venta"
+        }),
+      });
+
+      const result = await response.json();
+      if (result.ok) {
+        setEstadoFidelidad(prev => ({
+          puntos: result.puntos_actuales,
+          cupon: result.cupon_automatico ? {
+            codigo: result.cupon_automatico.codigo,
+            tipo: result.cupon_automatico.tipo,
+            valor: result.cupon_automatico.valor
+          } : null
+        }));
+      }
+    } catch (e) {
+      console.error("Error al registrar fidelidad:", e);
+    }
+  };
+
+  const generarNuevoId = () => {
+    const nuevoId = "CLI-" + Math.random().toString(36).substring(2, 9).toUpperCase();
+    setClienteId(nuevoId);
+    cargarFidelidad(nuevoId);
+  };
 
   // Lógica del carrito
   const agregarAlCarrito = (producto: any) => {
@@ -162,7 +220,23 @@ export default function CajeroPage() {
     if (cuponIdUsado) {
       await supabase.from("cupon").delete().eq("id", cuponIdUsado);
     }
-    alert(`¡Orden cobrada con éxito por $${total.toFixed(2)} MXN!`);
+
+    // Registrar puntos de fidelidad
+    await registrarFidelidad(Math.round(subtotal));
+
+    // Mostrar mensaje con puntos ganados
+    const puntosGanados = Math.floor((subtotal / 100) * 10);
+    let mensaje = `¡Orden cobrada con éxito por $${total.toFixed(2)} MXN!`;
+
+    if (estadoFidelidad.cupon) {
+      mensaje += `\n\n🎉 ¡Generado cupón de descuento automático!`;
+      mensaje += `\nCódigo: ${estadoFidelidad.cupon.codigo}`;
+      mensaje += `\nDescuento: ${estadoFidelidad.cupon.valor}%`;
+    } else if (puntosGanados > 0) {
+      mensaje += `\n\n+${puntosGanados} puntos ganados`;
+    }
+
+    alert(mensaje);
     limpiarCarrito();
   };
 
@@ -185,9 +259,59 @@ export default function CajeroPage() {
       {/* Contenedor principal dividido en 2 columnas */}
       <main className="flex-1 flex overflow-hidden">
         
-        {/* Lado izquierdo: Menú de productos */}
-        <section className="flex-1 p-6 overflow-y-auto">
-          <h2 className="text-lg font-bold text-stone-800 mb-4">Menú Rápido</h2>
+        {/* Banner de Fidelidad del Cajero */}
+          <section className="bg-gradient-to-r from-fuchsia-600 to-fuchsia-700 text-white p-5 mb-5 rounded-b-2xl">
+            <div className="max-w-3xl mx-auto">
+              <div className="flex items-center justify-between flex-wrap gap-4">
+                <div className="flex items-center gap-3">
+                  <div className="h-10 w-10 bg-white/20 rounded-full flex items-center justify-center">
+                    <Award className="h-5 w-5 text-fuchsia-200" />
+                  </div>
+                  <div>
+                    <p className="text-xs text-fuchsia-200">Puntos del cliente</p>
+                    <p className="text-xl font-bold">
+                      {clienteId ? `${estadoFidelidad.puntos} / 50 pts` : "Selecciona cliente"}
+                    </p>
+                  </div>
+                </div>
+                <div>
+                  <div className="bg-white/20 h-2 rounded-full overflow-hidden">
+                    <div
+                      className="bg-emerald-400 h-full transition-all duration-300"
+                      style={{ width: `${Math.min(100, (estadoFidelidad.puntos / 50) * 100)}%` }}
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Input Correo Cliente */}
+              <div className="mt-4 grid grid-cols-1 gap-3">
+                <div>
+                  <label className="text-xs text-fuchsia-200">Correo del Cliente</label>
+                  <input
+                    type="email"
+                    value={clienteId}
+                    onChange={(e) => {
+                      setClienteId(e.target.value);
+                      cargarFidelidad(e.target.value);
+                    }}
+                    placeholder="cliente@correo.com"
+                    className="w-full mt-1 px-3 py-2 rounded-lg text-stone-900 focus:ring-2 focus:ring-fuchsia-400 outline-none bg-white"
+                  />
+                </div>
+                {estadoFidelidad.cupon && (
+                  <div className="bg-emerald-500/20 border border-emerald-400/30 rounded-xl p-3 text-sm">
+                    <span className="font-medium">✓ Cupón generado!</span>
+                    <div className="mt-1 font-mono text-xs">{estadoFidelidad.cupon.codigo}</div>
+                  </div>
+                )}
+              </div>
+            </div>
+          </section>
+
+          {/* Lado izquierdo: Menú de productos */}
+          <section className="flex-1 p-6 overflow-y-auto">
+            <h2 className="text-lg font-bold text-stone-800 mb-4">Menú Rápido</h2>
           <div className="grid grid-cols-2 lg:grid-cols-3 gap-4">
             {MENU_MOCK.map(prod => (
               <button 
